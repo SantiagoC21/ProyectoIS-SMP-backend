@@ -1,0 +1,364 @@
+// =============================================================================
+// Sistema Académico - Colegio San Martín de Porres (Huaraz)
+// Mapeo de Prisma sobre la BD creada con smp_academico.sql.
+// La base de datos la define el script SQL: NO usar "prisma migrate dev".
+// Este esquema solo cubre las tablas que usa el backend (proceso crítico).
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------- Enumeraciones ---------------------------------
+
+enum Rol {
+  ADMIN
+  DIRECTOR
+  SECRETARIA
+  DOCENTE
+  AUXILIAR
+  APODERADO
+
+  @@map("rol_usuario")
+}
+
+enum TipoConsentimiento {
+  NOTIFICACIONES
+  BIOMETRIA
+  DATOS_PERSONALES
+
+  @@map("tipo_consentimiento")
+}
+
+enum NivelEducativo {
+  INICIAL
+  PRIMARIA
+  SECUNDARIA
+
+  @@map("nivel_educativo")
+}
+
+enum EstadoAsistencia {
+  P
+  T
+  F
+  J
+
+  @@map("estado_asistencia")
+}
+
+enum OrigenAsistencia {
+  MANUAL
+  DISPOSITIVO
+
+  @@map("origen_asistencia")
+}
+
+enum CanalAlerta {
+  WHATSAPP
+  SMS
+  CORREO
+
+  @@map("canal_alerta")
+}
+
+enum EstadoAlerta {
+  PENDIENTE
+  ENVIADA
+  FALLIDA
+  ANULADA
+
+  @@map("estado_alerta")
+}
+
+enum EstadoMatricula {
+  ACTIVA
+  RETIRADA
+
+  @@map("estado_matricula")
+}
+
+// ------------------------- Seguridad y personas ------------------------------
+
+model Usuario {
+  id           Int       @id @default(autoincrement())
+  username     String    @unique @db.VarChar(50)
+  passwordHash String    @map("password_hash") @db.VarChar(100)
+  nombre       String    @db.VarChar(120)
+  correo       String?   @unique @db.VarChar(120)
+  rol          Rol
+  activo       Boolean   @default(true)
+  ultimoAcceso DateTime? @map("ultimo_acceso") @db.Timestamptz(6)
+  creadoEn     DateTime  @default(now()) @map("creado_en") @db.Timestamptz(6)
+
+  asignaciones  AsignacionDocente[]
+  asistencias   Asistencia[]
+  notas         Nota[]
+  exportaciones ExportacionSiagie[]
+  logs          LogAuditoria[]
+
+  @@map("usuario")
+}
+
+model Apoderado {
+  id       Int     @id @default(autoincrement())
+  // Columna GENERADA en la BD (nombres + apellidos): solo lectura desde Prisma
+  nombres  String  @map("nombre_completo") @db.VarChar(150)
+  telefono String  @db.VarChar(20)
+  correo   String? @db.VarChar(120)
+
+  alumnos         AlumnoApoderado[]
+  consentimientos Consentimiento[]
+  alertas         Alerta[]
+
+  @@map("apoderado")
+}
+
+model Alumno {
+  id           Int    @id @default(autoincrement())
+  codigoSiagie String @unique @map("codigo_siagie") @db.VarChar(14)
+  dni          String @unique @db.Char(8)
+  // Columna GENERADA en la BD (nombres + apellidos): solo lectura desde Prisma
+  nombres      String @map("nombre_completo") @db.VarChar(150)
+
+  apoderados AlumnoApoderado[]
+  matriculas Matricula[]
+
+  @@map("alumno")
+}
+
+model AlumnoApoderado {
+  alumnoId      Int     @map("alumno_id")
+  apoderadoId   Int     @map("apoderado_id")
+  parentesco    String  @db.VarChar(20)
+  esPrincipal   Boolean @default(true) @map("es_principal")
+  recibeAlertas Boolean @default(true) @map("recibe_alertas")
+
+  alumno    Alumno    @relation(fields: [alumnoId], references: [id], onDelete: Cascade)
+  apoderado Apoderado @relation(fields: [apoderadoId], references: [id], onDelete: Cascade)
+
+  @@id([alumnoId, apoderadoId])
+  @@map("alumno_apoderado")
+}
+
+model Consentimiento {
+  id           Int                @id @default(autoincrement())
+  apoderadoId  Int                @map("apoderado_id")
+  alumnoId     Int?               @map("alumno_id")
+  tipo         TipoConsentimiento @default(NOTIFICACIONES)
+  versionTexto String             @map("version_texto") @db.VarChar(20)
+  aceptado     Boolean
+  fecha        DateTime           @default(now()) @db.Timestamptz(6)
+  revocadoEn   DateTime?          @map("revocado_en") @db.Timestamptz(6)
+
+  apoderado Apoderado @relation(fields: [apoderadoId], references: [id], onDelete: Cascade)
+
+  @@map("consentimiento")
+}
+
+// --------------------------- Estructura académica ----------------------------
+
+model Sede {
+  id        Int     @id @default(autoincrement())
+  codigo    String  @unique @db.VarChar(10)
+  nombre    String  @db.VarChar(80)
+  direccion String? @db.VarChar(150)
+  distrito  String  @db.VarChar(60)
+
+  aulas Aula[]
+
+  @@map("sede")
+}
+
+model AnioEscolar {
+  id          Int      @id @default(autoincrement())
+  anio        Int      @unique
+  fechaInicio DateTime @map("fecha_inicio") @db.Date
+  fechaFin    DateTime @map("fecha_fin") @db.Date
+
+  periodos   Periodo[]
+  aulas      Aula[]
+  matriculas Matricula[]
+
+  @@map("anio_escolar")
+}
+
+model Periodo {
+  id          Int      @id @default(autoincrement())
+  anioId      Int      @map("anio_id")
+  numero      Int      @db.SmallInt
+  fechaInicio DateTime @map("fecha_inicio") @db.Date
+  fechaFin    DateTime @map("fecha_fin") @db.Date
+  cerrado     Boolean  @default(false)
+
+  anio          AnioEscolar         @relation(fields: [anioId], references: [id])
+  notas         Nota[]
+  exportaciones ExportacionSiagie[]
+
+  @@unique([anioId, numero])
+  @@map("periodo")
+}
+
+model Aula {
+  id      Int            @id @default(autoincrement())
+  nombre  String         @db.VarChar(40)
+  nivel   NivelEducativo
+  grado   Int            @db.SmallInt
+  seccion String         @db.Char(1)
+  sedeId  Int            @map("sede_id")
+  anioId  Int            @map("anio_id")
+
+  sede          Sede                @relation(fields: [sedeId], references: [id])
+  anio          AnioEscolar         @relation(fields: [anioId], references: [id])
+  matriculas    Matricula[]
+  asignaciones  AsignacionDocente[]
+  exportaciones ExportacionSiagie[]
+
+  @@map("aula")
+}
+
+model Curso {
+  id         Int    @id @default(autoincrement())
+  nombre     String @unique @db.VarChar(60)
+  areaMinedu String @unique @map("area_minedu") @db.VarChar(10)
+
+  asignaciones AsignacionDocente[]
+  notas        Nota[]
+
+  @@map("curso")
+}
+
+model AsignacionDocente {
+  id        Int @id @default(autoincrement())
+  docenteId Int @map("docente_id")
+  aulaId    Int @map("aula_id")
+  cursoId   Int @map("curso_id")
+
+  docente Usuario @relation(fields: [docenteId], references: [id])
+  aula    Aula    @relation(fields: [aulaId], references: [id], onDelete: Cascade)
+  curso   Curso   @relation(fields: [cursoId], references: [id])
+
+  @@unique([docenteId, aulaId, cursoId])
+  @@unique([aulaId, cursoId])
+  @@map("asignacion_docente")
+}
+
+model Matricula {
+  id             Int             @id @default(autoincrement())
+  alumnoId       Int             @map("alumno_id")
+  aulaId         Int             @map("aula_id")
+  anioId         Int             @map("anio_id")
+  fechaMatricula DateTime        @default(now()) @map("fecha_matricula") @db.Date
+  estado         EstadoMatricula @default(ACTIVA)
+
+  alumno      Alumno       @relation(fields: [alumnoId], references: [id])
+  aula        Aula         @relation(fields: [aulaId], references: [id])
+  anio        AnioEscolar  @relation(fields: [anioId], references: [id])
+  asistencias Asistencia[]
+  notas       Nota[]
+
+  @@unique([alumnoId, anioId])
+  @@map("matricula")
+}
+
+// ----------------------------- Proceso crítico -------------------------------
+
+model Asistencia {
+  id                  Int              @id @default(autoincrement())
+  matriculaId         Int              @map("matricula_id")
+  fecha               DateTime         @db.Date
+  estado              EstadoAsistencia
+  origen              OrigenAsistencia @default(MANUAL)
+  motivoJustificacion String?          @map("motivo_justificacion") @db.VarChar(300)
+  registradoPorId     Int?             @map("registrado_por_id") // NULL si la registró un dispositivo
+  actualizadoEn       DateTime         @updatedAt @map("actualizado_en") @db.Timestamptz(6)
+
+  matricula     Matricula @relation(fields: [matriculaId], references: [id], onDelete: Cascade)
+  registradoPor Usuario?  @relation(fields: [registradoPorId], references: [id])
+  alertas       Alerta[]
+
+  @@unique([matriculaId, fecha])
+  @@map("asistencia")
+}
+
+model Alerta {
+  id           Int          @id @default(autoincrement())
+  asistenciaId Int          @map("asistencia_id")
+  apoderadoId  Int          @map("apoderado_id")
+  canal        CanalAlerta
+  destino      String       @db.VarChar(120)
+  mensaje      String       @db.VarChar(500)
+  estado       EstadoAlerta @default(PENDIENTE)
+  intentos     Int          @default(0) @db.SmallInt
+  error        String?      @db.VarChar(500)
+  creadoEn     DateTime     @default(now()) @map("creado_en") @db.Timestamptz(6)
+  enviadoEn    DateTime?    @map("enviado_en") @db.Timestamptz(6)
+  entregadoEn  DateTime?    @map("entregado_en") @db.Timestamptz(6)
+
+  asistencia Asistencia @relation(fields: [asistenciaId], references: [id], onDelete: Cascade)
+  apoderado  Apoderado  @relation(fields: [apoderadoId], references: [id])
+
+  @@unique([asistenciaId, apoderadoId, canal])
+  @@map("alerta")
+}
+
+model Nota {
+  id              Int      @id @default(autoincrement())
+  matriculaId     Int      @map("matricula_id")
+  cursoId         Int      @map("curso_id")
+  periodoId       Int      @map("periodo_id")
+  valor           Int      @db.SmallInt
+  // "calificacion" (AD/A/B/C) es una columna generada en la BD; el backend la calcula aparte.
+  conclusion      String?  @db.VarChar(500)
+  registradoPorId Int      @map("registrado_por_id")
+  fechaRegistro   DateTime @default(now()) @map("fecha_registro") @db.Timestamptz(6)
+  actualizadoEn   DateTime @updatedAt @map("actualizado_en") @db.Timestamptz(6)
+
+  matricula     Matricula @relation(fields: [matriculaId], references: [id], onDelete: Cascade)
+  curso         Curso     @relation(fields: [cursoId], references: [id])
+  periodo       Periodo   @relation(fields: [periodoId], references: [id])
+  registradoPor Usuario   @relation(fields: [registradoPorId], references: [id])
+
+  @@unique([matriculaId, cursoId, periodoId])
+  @@map("nota")
+}
+
+model ExportacionSiagie {
+  id             Int      @id @default(autoincrement())
+  aulaId         Int      @map("aula_id")
+  periodoId      Int      @map("periodo_id")
+  formato        String   @default("CSV") @db.VarChar(5)
+  nRegistros     Int      @map("n_registros")
+  exitosa        Boolean
+  detalleErrores Json?    @map("detalle_errores")
+  contenido      String?
+  usuarioId      Int      @map("usuario_id")
+  fechaHora      DateTime @default(now()) @map("fecha_hora") @db.Timestamptz(6)
+
+  aula    Aula    @relation(fields: [aulaId], references: [id])
+  periodo Periodo @relation(fields: [periodoId], references: [id])
+  usuario Usuario @relation(fields: [usuarioId], references: [id])
+
+  @@map("exportacion_siagie")
+}
+
+model LogAuditoria {
+  id            BigInt   @id @default(autoincrement())
+  usuarioId     Int?     @map("usuario_id")
+  accion        String   @db.VarChar(60)
+  tabla         String   @db.VarChar(60)
+  idRegistro    String?  @map("id_registro") @db.VarChar(40)
+  valorAnterior Json?    @map("valor_anterior")
+  valorNuevo    Json?    @map("valor_nuevo")
+  ip            String?  @db.VarChar(45)
+  fechaHora     DateTime @default(now()) @map("fecha_hora") @db.Timestamptz(6)
+
+  usuario Usuario? @relation(fields: [usuarioId], references: [id], onDelete: SetNull)
+
+  @@map("log_auditoria")
+}
